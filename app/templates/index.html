@@ -25,10 +25,62 @@
   code { background: #eee; padding: 0 .3em; border-radius: 3px; }
   .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .82rem; }
   .match { color: #187018; } .mismatch { color: #b00; font-weight: 700; }
+  .query-form { border: none; padding: 0; margin: 0; }
+  .query-row { display: flex; gap: .6rem; align-items: center; }
+  .query-row input[type=text] { flex: 1; }
+  .query-row button { margin-top: 0; white-space: nowrap; }
+  .hash { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .78rem;
+          word-break: break-all; color: #444; }
 </style>
 </head>
 <body>
 <h1>告警邮件试投（分封发送）</h1>
+
+<div class="box info">
+  <form class="query-form" method="get" action="/">
+    <label for="batch-id">按批次号查询中继实收附件摘要</label>
+    <div class="query-row">
+      <input id="batch-id" type="text" name="batch_id" maxlength="64"
+             value="{{ query_batch if query_batch else '' }}"
+             placeholder="输入试投结果中的批次号（batch_id，32 位十六进制）">
+      <button type="submit">查询回执</button>
+    </div>
+    <div class="hint">直接读取中继回执索引：索引曾被截断时，仍会找回截断前后写完整的回执
+      （包括紧接残片写在同一行的记录）；残片不计入实收，重启后每条完整回执只出现一次。</div>
+  </form>
+</div>
+
+{% if query_error %}
+<div class="box bad"><b>批次查询失败：</b>{{ query_error }}</div>
+{% elif query_batch %}
+<div class="box ok">
+  <b>批次 <span class="mono">{{ query_batch }}</span> 的中继实收回执：
+    共 {{ query_records|length }} 封完整回执</b>
+  {% if query_records %}
+    {% for r in query_records %}
+    <h3>第 {{ r.part_index }}/{{ r.part_count }} 封 — {{ r.subject }}</h3>
+    <div class="hint">回执 ID：<span class="mono">{{ r.id }}</span> ｜
+      收件人：{{ r.rcpt_tos|join(', ') }} ｜ DATA {{ r.data_bytes }} 字节 ｜
+      接收时间 {{ r.received_at }}</div>
+    <table>
+      <tr><th>#</th><th>附件（中继实收）</th><th>类型</th><th>字节</th><th>SHA-256</th></tr>
+      {% for a in r.attachments %}
+      <tr>
+        <td>{{ loop.index }}</td>
+        <td>{{ a.filename }}</td>
+        <td>{{ a.content_type }}</td>
+        <td>{{ a.size }}</td>
+        <td class="hash" title="{{ a.sha256 }}">{{ a.sha256 }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% if not r.attachments %}<div class="hint">本封邮件无附件。</div>{% endif %}
+    {% endfor %}
+  {% else %}
+  <div class="hint">该批次没有任何完整回执：可能尚未试投，或只有写入残片（残片不计入实收）。</div>
+  {% endif %}
+</div>
+{% endif %}
 
 <form method="post" action="/trial" enctype="multipart/form-data">
   <label>告警号

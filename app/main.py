@@ -5,6 +5,10 @@ chunks -> read the relay's EHLO SIZE limit over a real SMTP session ->
 preflight (reject the whole batch before MAIL FROM if any single screenshot
 exceeds the limit) -> split into consecutive MIME messages and stream them
 -> show what the relay actually received (queried from the relay's API).
+
+The same page also has a "query received attachments by batch id" form
+(GET /?batch_id=...), so receipts recovered from an old damaged relay index
+or from an earlier trial can be looked up after a restart.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import FastAPI, File, Form, Request, UploadFile
@@ -71,17 +75,36 @@ async def spool_uploads(batch_id: str, files: List[UploadFile]) -> List[Attachme
     return atts
 
 
-async def fetch_received(batch_id: str) -> Optional[Dict[int, dict]]:
-    """Ask the relay what it actually accepted for this batch."""
+async def get_batch_messages(batch_id: str) -> Optional[dict]:
+    """Fetch the relay's raw /api/messages payload for one batch.
+
+    Returns None when the relay API is unreachable or answers with an error;
+    callers render a friendly "cannot fetch" state instead of crashing.
+    """
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(f"{RELAY_API}/api/messages",
                                     params={"batch_id": batch_id})
             resp.raise_for_status()
-            data = resp.json()
+            return resp.json()
     except Exception:
         return None
+
+
+async def fetch_received(batch_id: str) -> Optional[Dict[int, dict]]:
+    """Ask the relay what it actually accepted for this batch, keyed by part."""
+    data = await get_batch_messages(batch_id)
+    if data is None:
+        return None
     return {m["part_index"]: m for m in data.get("messages", [])}
+
+
+async def fetch_batch_records(batch_id: str) -> Optional[List[dict]]:
+    """Return the full receipt records for a batch (newest/part ordered by relay)."""
+    data = await get_batch_messages(batch_id)
+    if data is None:
+        return None
+    return list(data.get("messages", []))
 
 
 def validate_form(alert_id: str, summary: str, files: List[UploadFile]) -> None:
@@ -101,8 +124,22 @@ def validate_form(alert_id: str, summary: str, files: List[UploadFile]) -> None:
 
 
 @app.get("/", response_class=HTMLResponse)
-async def index(request: Request):
-    return templates.TemplateResponse(request, "index.html", {"request": request})
+async def index(request: Request, batch_id: str = ""):
+    ctx: Dict[str, Any] = {"request": request,
+                           "form": {"alert_id": "", "summary": ""},
+                           "query_batch": ""}
+    batch_id = batch_id.strip()
+    if batch_id:
+        ctx["query_batch"] = batch_id
+        records = await fetch_batch_records(batch_id)
+        if records is None:
+            ctx["query_error"] = (
+                f"无法从中继查询 API（{RELAY_API}）取回批次 {batch_id} 的回执，"
+                "请确认中继已启动且索引可读。")
+            ctx["query_records"] = None
+        else:
+            ctx["query_records"] = records
+    return templates.TemplateResponse(request, "index.html", ctx)
 
 
 @app.post("/trial", response_class=HTMLResponse)

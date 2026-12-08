@@ -9,12 +9,21 @@ services:
       RELAY_SMTP_HOST: "0.0.0.0"
       RELAY_SMTP_PORT: "8025"
       RELAY_API_PORT: "8026"
+      # 沿用命名数据卷 relay-spool -> /data/spool：
+      #   index.jsonl（回执索引，启动时自动恢复/压缩截断索引）
+      #   <receipt-id>.eml（邮件原件）
       RELAY_SPOOL: /data/spool
     volumes:
       - relay-spool:/data/spool
     ports:
       - "8025:8025"   # SMTP
       - "8026:8026"   # 查询 API
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8026/api/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
   web:
     build: .
     image: trial-mail:latest
@@ -28,6 +37,13 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      - relay
+      relay:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
 volumes:
   relay-spool:
