@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>告警邮件试投</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+         margin: 2rem auto; max-width: 960px; color: #222; }
+  h1 { font-size: 1.4rem; }
+  form { border: 1px solid #ccc; border-radius: 8px; padding: 1rem 1.2rem; }
+  label { display: block; margin-top: .8rem; font-weight: 600; }
+  input[type=text], textarea { width: 100%; box-sizing: border-box; padding: .4rem;
+         border: 1px solid #bbb; border-radius: 4px; font-size: .95rem; }
+  button { margin-top: 1rem; padding: .5rem 1.6rem; font-size: 1rem; border: 0;
+         border-radius: 6px; background: #0b5fff; color: #fff; cursor: pointer; }
+  .hint { color: #777; font-size: .85rem; font-weight: 400; }
+  .box { border-radius: 8px; padding: 1rem 1.2rem; margin-top: 1.4rem; }
+  .ok { background: #f0f9f0; border: 1px solid #9d9; }
+  .bad { background: #fdf0f0; border: 1px solid #d99; }
+  .info { background: #f4f7ff; border: 1px solid #bcd; }
+  table { border-collapse: collapse; width: 100%; margin-top: .6rem; }
+  th, td { border: 1px solid #ccc; padding: .35rem .55rem; font-size: .88rem;
+           text-align: left; }
+  th { background: #eee; }
+  code { background: #eee; padding: 0 .3em; border-radius: 3px; }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .82rem; }
+  .match { color: #187018; } .mismatch { color: #b00; font-weight: 700; }
+</style>
+</head>
+<body>
+<h1>告警邮件试投（分封发送）</h1>
+
+<form method="post" action="/trial" enctype="multipart/form-data">
+  <label>告警号
+    <input type="text" name="alert_id" maxlength="64" required
+           value="{{ form.alert_id if form else '' }}" placeholder="例如 AL-20261208-001">
+  </label>
+  <label>简述
+    <textarea name="summary" rows="2" maxlength="300" required
+              placeholder="一句话说明告警内容">{{ form.summary if form else '' }}</textarea>
+  </label>
+  <label>截图（最多 6 张，按选择顺序作为发送顺序）
+    <input type="file" name="files" multiple accept="image/*" required>
+    <div class="hint">超过中继 SIZE 上限时自动按上传顺序分封；单张超限则整批退回。</div>
+  </label>
+  <button type="submit">试投</button>
+</form>
+
+{% if form_error %}
+<div class="box bad"><b>表单错误：</b>{{ form_error }}</div>
+{% endif %}
+
+{% if trial_error %}
+<div class="box bad"><b>试投失败：</b>{{ trial_error }}</div>
+{% endif %}
+
+{% if result %}
+<div class="box info">
+  <b>批次：</b><span class="mono">{{ result.batch_id }}</span><br>
+  <b>中继 EHLO 宣告：</b>
+  {% for k, v in result.ehlo_extensions.items() %}<code>{{ k }} {{ v }}</code>{% endfor %}
+  <br><b>采用的 SIZE 上限：</b>{{ result.size_limit }} 字节
+</div>
+
+{% if result.rejected %}
+<div class="box bad">
+  <b>整批退回（未发出任何 MAIL FROM）：以下截图单独成封仍超过中继上限
+     {{ result.size_limit }} 字节</b>
+  <table>
+    <tr><th>文件</th><th>原始字节</th><th>单独成封编码后字节</th><th>超出</th></tr>
+    {% for o in result.oversized %}
+    <tr>
+      <td>{{ o.attachment.filename }}</td>
+      <td>{{ o.attachment.size }}</td>
+      <td>{{ o.single_size }}</td>
+      <td>{{ o.single_size - o.limit }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <div>请压缩或裁剪上述截图后重新试投。</div>
+</div>
+{% else %}
+<div class="box ok">
+  <b>已分 {{ result.sent|length }} 封发送{% if result.error %}（中途失败）{% endif %}</b>
+  {% for m in result.sent %}
+  <h3>第 {{ m.part_index }}/{{ m.part_count }} 封 — 编码后 {{ m.encoded_size }} 字节
+      {% if m.encoded_size <= result.size_limit %}<span class="match">≤ 上限 ✓</span>
+      {% else %}<span class="mismatch">超上限 ✗</span>{% endif %}</h3>
+  <div>SMTP 应答：<code>{{ m.reply }}</code></div>
+  {% set rec = received.get(m.part_index) if received else none %}
+  {% if rec %}
+  <table>
+    <tr><th>#</th><th>附件（中继实收）</th><th>类型</th><th>字节</th><th>SHA-256 校验</th></tr>
+    {% for a in rec.attachments %}
+    {% set sent_att = m.attachments[loop.index0] %}
+    <tr>
+      <td>{{ loop.index }}</td>
+      <td>{{ a.filename }}</td>
+      <td>{{ a.content_type }}</td>
+      <td>{{ a.size }}</td>
+      <td class="mono">
+        {% if a.sha256 == sent_att.sha256 %}
+          <span class="match">✓ 与发送一致</span>
+        {% else %}
+          <span class="mismatch">✗ 不一致</span>
+        {% endif %}<br>{{ a.sha256[:16] }}…
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  <div class="hint">中继实收 DATA {{ rec.data_bytes }} 字节；主题：{{ rec.subject }}</div>
+  {% else %}
+  <div class="hint">未能从中继 API 取回本封回执（{{ relay_api }}）。</div>
+  {% endif %}
+  {% endfor %}
+  {% if result.error %}
+  <div class="box bad"><b>第 {{ result.failed_part }} 封发送失败：</b>{{ result.error }}</div>
+  {% endif %}
+</div>
+{% endif %}
+{% endif %}
+
+</body>
+</html>

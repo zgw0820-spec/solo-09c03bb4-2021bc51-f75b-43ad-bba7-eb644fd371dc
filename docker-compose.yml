@@ -1,0 +1,33 @@
+services:
+  relay:
+    build: .
+    image: trial-mail:latest
+    command: ["python", "-m", "relay.relay"]
+    environment:
+      # 中继在 EHLO 中宣告并强制执行的 SIZE 上限（字节）
+      RELAY_SIZE_LIMIT: "1048576"
+      RELAY_SMTP_HOST: "0.0.0.0"
+      RELAY_SMTP_PORT: "8025"
+      RELAY_API_PORT: "8026"
+      RELAY_SPOOL: /data/spool
+    volumes:
+      - relay-spool:/data/spool
+    ports:
+      - "8025:8025"   # SMTP
+      - "8026:8026"   # 查询 API
+  web:
+    build: .
+    image: trial-mail:latest
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      SMTP_HOST: relay
+      SMTP_PORT: "8025"
+      RELAY_API: http://relay:8026
+      TRIAL_RECIPIENT: alert-inbox@example.local
+      UPLOAD_SPOOL: /tmp/trial_uploads
+    ports:
+      - "8000:8000"
+    depends_on:
+      - relay
+volumes:
+  relay-spool:
